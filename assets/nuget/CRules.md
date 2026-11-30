@@ -23,7 +23,7 @@ var executable = new RuleCompiler()
 var result = executable.Execute(100m, 0.9m); // amount = 90m
 ```
 
-Supported features include named typed inputs, initialized locals, branches, basic switches, object/List/dictionary initialization, nullable results and host Task/ValueTask results. Simple assignments produce a value and support writable locals, dictionary indexes and public set properties of rule-created objects. Compile once and reuse the executable.
+Supported features include named typed inputs, initialized locals, branches, basic switches, object/List/dictionary initialization, nullable results and host Task/ValueTask results. Simple, arithmetic, bitwise, shift and null-coalescing assignments are expressions. They support writable locals, writable generic dictionary indexes and public set properties of rule-created objects. CRules Syntax 1.0 caps its supported C# constructs at C# 9.0. Compile once and reuse the executable.
 
 **NativeAOT requires `ExecutionMode = RuleExecutionMode.Interpreted` and explicit preservation of host metadata and required closed-generic code.** Windows/Linux x64 tests cover a documented profile, not arbitrary dynamic code. Experimental nested Lambda/LINQ is not part of that AOT profile.
 

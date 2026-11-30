@@ -43,13 +43,40 @@ internal static class AssignmentSyntax
             }
             if (c is ',' or ':' || c == '?' && before != '?' && after is not ('?' or '.' or '['))
                 parts.Add(new(c, i, i + 1));
-            if (c == '=' && before is not ('=' or '!' or '<' or '>' or '&' or '|' or '^' or '?') && after is not ('=' or '>'))
+            if (c == '=' && after is not ('=' or '>'))
             {
-                if (before is '+' or '-' or '*' or '/' or '%') parts.Add(new(before, i - 1, i + 1));
-                else parts.Add(new(c, i, i + 1));
+                char earlier = i > start + 1 ? text[i - 2] : '\0';
+                int width = before switch
+                {
+                    '?' or '<' or '>' when earlier == before =>
+                        before == '>' && i > start + 2 && text[i - 3] == '>' ? 4 : 3,
+                    '+' or '-' or '*' or '/' or '%' or '&' or '|' or '^' => 2,
+                    '=' or '!' or '<' or '>' or '?' => 0,
+                    _ => 1
+                };
+                if (width != 0) parts.Add(new('=', i + 1 - width, i + 1));
             }
         }
         return parts.ToArray();
+    }
+
+    internal static bool IsAssignment(string text)
+    {
+        int start = 0, end = text.Length;
+        while (start < end)
+        {
+            while (start < end && char.IsWhiteSpace(text[start])) start++;
+            while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
+            var parts = Parts(text, start, end);
+            if (parts.Length == 1 && parts[0] == new Part('(', start, end))
+            {
+                start++;
+                end--;
+                continue;
+            }
+            return parts.FirstOrDefault(p => p.Kind is '=' or '?').Kind == '=';
+        }
+        return false;
     }
 
     private static int? GenericEnd(string text, int open, int end)

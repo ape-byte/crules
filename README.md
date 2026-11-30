@@ -80,10 +80,11 @@ AI 时代，需求可以直接转成规则配置。AI 根据业务描述和上�
 
 ## 快速开始
 
-包版本为 **0.2.0**，提供 **netstandard2.0、net6.0、net8.0、net10.0** 四组资产。NuGet 按应用的目标框架自动选择，.NET 9 使用 net8.0 资产。更多运行时验证范围见 [框架兼容性](docs/框架兼容性.md)。
+包版本为 **0.2.1**，提供 **netstandard2.0、net6.0、net8.0、net10.0** 四组资产。NuGet 按应用的目标框架自动选择，.NET 9 使用 net8.0 资产。更多运行时验证范围见 [框架兼容性](docs/框架兼容性.md)。
 
 ```powershell
-dotnet add <应用项目.csproj> package CRules --version 0.2.0
+dotnet add <应用项目.csproj> package CRules --version 0.2.1 --no-restore
+dotnet restore <应用项目.csproj> --source https://nuget.ai4c.cn/v3/index.json --source https://api.nuget.org/v3/index.json
 ```
 
 宿主定义上下文，在规则加载时编译，在每次请求中传入数据。下面同时演示规则执行和多场景 mock 验证：
@@ -116,11 +117,14 @@ foreach (var test in new[] { (100m, 0.9m, 90m), (100m, 1m, 100m), (0m, 0.9m, 0m)
 
 `Execute` 在泛型入口上是有类型委托。运行时 Type 构建使用参数数组适配，额外承担数量／类型检查和装箱成本。`ExecuteAsync` 可等待 Task/ValueTask 返回值；同步结果直接完成，不自动调度线程。更完整的配置、动态对象与异步示例见 [编译与执行 API](docs/构造与执行.md)。
 
-## 规则可以表达什么
+## 规则语法与 C# 版本线
+
+规则字符串使用 **CRules Syntax 1.0**，已支持的 C# 构式以 **C# 9.0 为语义基准和版本上限**。规则只开放下表和语法参考列出的子集，并提供少量专有语法，例如 `List a = new() { ... };`。宿主与 CRules 源码可以用各自项目配置的 C# 版本编译，规则字符串的版本线独立于 SDK 和目标框架。
 
 | 能力 | 形式 |
 | --- | --- |
-| 变量和作用域 | `var`、带初始化值的显式类型声明、`List a = new() { ... };` 元素类型推断、只读绑定 `const`、普通赋值表达式、嵌套块 |
+| 变量和作用域 | `var`、带初始化值的显式类型声明、`List a = new() { ... };` 元素类型推断、只读绑定 `const`、嵌套块 |
+| 赋值表达式 | `=`、`+=`、`-=`、`*=`、`/=`、`%=`、`&=`、`\|=`、`^=`、`<<=`、`>>=`、`??=`。可独立成句，也可用于初始化、返回值、实参和链式赋值 |
 | 条件和返回 | `if/else`、单行 if、两种基础 switch、提前返回；所有可达路径必须返回 |
 | 对象结果 | `return new() { ... };`、`return new Decision() { ... };`、`Decision a = new() { ... };` |
 | 可空结果 | 引用类型与 `Nullable<T>` 支持 `return null;` 或返回可空输入、属性、局部变量 |
@@ -130,9 +134,9 @@ foreach (var test in new[] { (100m, 0.9m, 90m), (100m, 1m, 100m), (0m, 0.9m, 0m)
 | 宿主方法 | 公开成员与已注册类型的方法，受 `IsMemberAllowed` 策略检查 |
 | 编译诊断 | 原始源码的 UTF-16 跨度、行列、位置精度与错误码 |
 
-语法范围标为 **CRules Syntax 1.0**，不宣称完整支持某个 C# 版本。支持局部 `+=`、`-=`、`*=`、`/=`、`%=`、物化数组/List 返回、常量 switch 语句和表达式。模式匹配、集合表达式 `[1, 2]`、展开元素、插值字符串、循环与代码块内 await 均不在 1.0 范围。严格模式暂时拒绝嵌套 Lambda，实验支持通过 `AllowRuntimeLambdaBinding` 开启。
+赋值目标包括可写局部变量、可写泛型字典索引和规则内直接新建对象的一级公开 `set` 属性。复合赋值还需要能读取目标。比如 `var size = (mask <<= 2);` 返回写回 `mask` 的值，`return retries["job"] ??= 3;` 只在索引器读出 `null` 时求值右侧并写入。
 
-详细范围、示例与错误规则见 [CRules Syntax 1.0](docs/语法参考.md)。宿主项目代码可以使用自身 SDK 支持的语法；字符串内部只遵循 CRules 的支持清单。
+C# 11 的 `>>>`、`>>>=`，以及 C# 14 的空条件赋值和实例复合赋值运算符超出这条版本线。C# 9 以内也有未开放的构式，例如循环、模式匹配、插值字符串和代码块内的 `await`。严格模式暂时拒绝嵌套 Lambda，可用 `AllowRuntimeLambdaBinding` 开启实验支持。完整支持清单及约束见 [CRules Syntax 1.0](docs/语法参考.md)。
 
 局部变量可以直接写 `int count = 2;`、`long total = 100L;`、`float rate = 0.5f;`、`decimal amount = 100m;` 等声明；每条声明只定义一个变量且必须初始化。`List a = new() { amount, rate };` 是 CRules 的专有简写，从元素推断 `List<T>`；List<> 已出现在签名中时无需手动注册，否则通过 ReferencedTypes 补充。空列表或元素无法确定共同类型时应显式写 `List<T>`。`DecimalOnly` 模式仍禁止 float/double。可空引用注解不提供完整 C# nullable 流分析；非可空值类型不能返回 null。
 
@@ -165,7 +169,7 @@ var values = dictionaryExecutable.Execute(100m, 0.9m); // amount = 90m
   → 一个具有命名输入签名的委托
 ```
 
-CRules 使用 **DynamicExpresso.Core 2.19.6 的公开 API**，不读取上游私有字段，不 fork，也不重新实现其表达式类型系统。Jint 4.17.0 用于基准比较；核心执行不依赖 JavaScript 运行时。
+CRules 通过 **DynamicExpresso.Core 2.19.6 的公开 API** 解析一般表达式，在赋值、显式类型初始化和返回位置按目标类型绑定隐式转换。转换选择遵循 CRules 已支持语法范围内的 Roslyn 规则。Jint 4.17.0 用于基准比较；核心执行不依赖 JavaScript 运行时。
 
 目前面向可信规则作者与受审计宿主。已提供编译限额和成员策略接口；宿主负责可访问成员、输入规模、结果校验、编译缓存及规则版本切换。完整安全沙箱、有界缓存、原子热更新和运行时语句定位仍需后续完善。
 

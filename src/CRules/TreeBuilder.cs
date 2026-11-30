@@ -102,44 +102,12 @@ internal sealed class TreeBuilder(string text, CompilerOptions options, Type ret
                 _scopes.Peek().Add(d.Name, new(node, d.ReadOnly));
                 if (IsNewReference(value)) _newObjectLocals.Add(node);
                 return Expression.Assign(node, value);
-            case IndexCompoundAssignment a:
-                if (Parse(a.Target) is not IndexExpression { Object: { } receiver, Indexer.SetMethod: { IsPublic: true } } index
-                    || DictionarySupport.Contract(receiver.Type) is null)
-                    throw new CompileFailure("CRL2003", "索引赋值需要可写的泛型字典。", a.Span);
-                var assignment = CompileIndexCompound(index, a);
-                new ExpressionAudit(options, a.Span).Visit(assignment);
-                return assignment;
             case ExpressionStatement s:
                 var expression = Parse(s.Value);
-                if (expression is not MethodCallExpression and not BinaryExpression { NodeType: ExpressionType.Assign })
+                if (expression is not MethodCallExpression and not BinaryExpression { NodeType: ExpressionType.Assign }
+                    && (expression is not BlockExpression || !AssignmentSyntax.IsAssignment(text.Substring(s.Value.Start, s.Value.Length))))
                     throw new CompileFailure("CRL2001", "独立表达式语句必须是赋值或方法调用。", s.Span);
                 return Expression.Block(expression, Expression.Empty());
-            case CompoundAssignment a:
-                var local = Find(a.Name) ?? throw new CompileFailure("CRL2003", "复合赋值只能修改已声明局部变量。", a.Span);
-                if (local.ReadOnly) throw new CompileFailure("CRL2004", $"const 不能再次赋值：{a.Name}。", a.Span);
-                if (!local.Node.Type.IsValueType) _otherWrites.Add(local.Node);
-                var rhs = text.Substring(a.Value.Start, a.Value.Length);
-                try
-                {
-                    var nodes = _scopes.SelectMany(s => s.Values).Select(s => s.Node).Concat(parameters);
-                    var rightValue = Parse(a.Value);
-                    var narrowType = Nullable.GetUnderlyingType(local.Node.Type) ?? local.Node.Type;
-                    bool narrow = narrowType == typeof(byte) || narrowType == typeof(sbyte) || narrowType == typeof(short) || narrowType == typeof(ushort) || narrowType == typeof(char);
-                    var left = narrow ? $"({(Nullable.GetUnderlyingType(local.Node.Type) is null ? "int" : "int?")}){a.Name}" : a.Name;
-                    var rightText = narrow && (Nullable.GetUnderlyingType(rightValue.Type) ?? rightValue.Type) == typeof(char)
-                        ? $"({(Nullable.GetUnderlyingType(rightValue.Type) is null ? "int" : "int?")})({rhs})" : rhs;
-                    var operation = _adapter.Parse($"{left} {a.Operator} ({rightText})", null, nodes);
-                    if (operation.Type != local.Node.Type)
-                    {
-                        if (!NumericConversions.Implicit(rightValue.Type, local.Node.Type, (rightValue as ConstantExpression)?.Value, rightValue is ConstantExpression))
-                            throw new CompileFailure("CRL3001", "复合赋值的右值不能隐式转换为局部变量类型。", a.Span);
-                        operation = Expression.Convert(operation, local.Node.Type);
-                    }
-                    if (options.DecimalOnly) operation = new DynamicCalls().Visit(operation);
-                    new ExpressionAudit(options, a.Span).Visit(operation);
-                    return Expression.Assign(local.Node, operation);
-                }
-                catch (ParseException error) { throw new CompileFailure("CRL3001", _adapter.DiagnosticMessage(error.Message), a.Span, PositionPrecision.Statement); }
             case Break b:
                 if (_breakTargets.Count == 0) throw new CompileFailure("CRL2010", "break 只能位于 switch 内。", b.Span);
                 return Expression.Break(_breakTargets.Peek());
@@ -161,27 +129,46 @@ internal sealed class TreeBuilder(string text, CompilerOptions options, Type ret
         BinaryExpression { NodeType: ExpressionType.OrElse, Method: null } binary when BooleanConstant(binary.Left) is bool left && BooleanConstant(binary.Right) is bool right => left || right,
         _ => null
     };
-    private Expression CompileAssignment(Expression target, Func<Type, Expression> bindValue)
+    private Expression CompileAssignment(Expression target, string operation, Func<Type?, Expression> bindValue)
     {
+        bool readsTarget = operation != "=";
+        ParameterExpression? writtenLocal = null;
         switch (target)
         {
             case ParameterExpression local when Find(local.Name!) is { } symbol && symbol.Node == local:
                 if (symbol.ReadOnly)
                     throw new CompileFailure("CRL2004", $"const 不能再次赋值：{local.Name}。", _expressionSpan, PositionPrecision.Expression);
-                var value = bindValue(local.Type);
-                if (!local.Type.IsValueType && !IsNewReference(value)) _otherWrites.Add(local);
-                return Expression.Assign(local, value);
-            case IndexExpression { Object: { } receiver, Indexer.SetMethod: { IsPublic: true } setter }
+                writtenLocal = local;
+                break;
+            case IndexExpression { Object: { } receiver, Indexer.SetMethod: { IsPublic: true } setter } index
                 when DictionarySupport.Contract(receiver.Type) is not null && !IsInitOnly(setter):
-                return Expression.Assign(target, bindValue(target.Type));
+                RequireGetter(index.Indexer!, readsTarget);
+                break;
             case MemberExpression { Expression: ParameterExpression owner, Member: PropertyInfo property }
                 when _newObjectLocals.Contains(owner) && property.SetMethod is { IsPublic: true, IsStatic: false } setter
                     && !IsInitOnly(setter):
+                RequireGetter(property, readsTarget);
                 if (!_propertyWrites.ContainsKey(owner)) _propertyWrites.Add(owner, _expressionSpan);
-                return Expression.Assign(target, bindValue(target.Type));
+                break;
             default:
                 throw InvalidTarget("赋值目标须为可写局部变量、可写泛型字典索引或规则中新建对象的公开 set 属性。", _expressionSpan);
         }
+
+        if (!readsTarget)
+        {
+            var value = bindValue(target.Type);
+            if (writtenLocal is { Type.IsValueType: false } && !IsNewReference(value)) _otherWrites.Add(writtenLocal);
+            return Expression.Assign(target, value);
+        }
+
+        if (writtenLocal is { Type.IsValueType: false }) _otherWrites.Add(writtenLocal);
+        return ReadModifyWrite.Lower(target, operation, bindValue(null), _adapter.BindBinary);
+    }
+
+    private void RequireGetter(PropertyInfo property, bool readsTarget)
+    {
+        if (readsTarget && property.GetMethod is not { IsPublic: true })
+            throw InvalidTarget("复合赋值需要可读且可写的属性或索引器。", _expressionSpan);
     }
 
     private static CompileFailure InvalidTarget(string message, SourceSpan span) =>
@@ -198,30 +185,6 @@ internal sealed class TreeBuilder(string text, CompilerOptions options, Type ret
         return value is NewExpression or MemberInitExpression or ListInitExpression or NewArrayExpression;
     }
 
-    private Expression CompileIndexCompound(IndexExpression index, IndexCompoundAssignment statement)
-    {
-        var receiver = Expression.Variable(index.Object!.Type, "__crules_index_receiver");
-        var keys = index.Arguments.Select((a, i) => Expression.Variable(a.Type, "__crules_index_key_" + i)).ToArray();
-        var target = Expression.MakeIndex(receiver, index.Indexer, keys);
-        var left = Expression.Variable(index.Type, "__crules_index_left");
-        var rhs = Parse(statement.Value);
-        var right = Expression.Variable(rhs.Type, "__crules_index_right");
-        Expression operation;
-        try { operation = _adapter.Parse($"{left.Name} {statement.Operator} {right.Name}", null, [left, right]); }
-        catch (ParseException error) { throw new CompileFailure("CRL3001", error.Message, statement.Span, PositionPrecision.Statement); }
-        if (operation.Type != index.Type)
-        {
-            if (!NumericConversions.Implicit(rhs.Type, index.Type, (rhs as ConstantExpression)?.Value, rhs is ConstantExpression))
-                throw new CompileFailure("CRL3001", "复合赋值右值不能隐式转换为字典值类型。", statement.Span);
-            operation = Expression.Convert(operation, index.Type);
-        }
-        List<Expression> expressions = [Expression.Assign(receiver, index.Object)];
-        expressions.AddRange(keys.Select((key, i) => Expression.Assign(key, index.Arguments[i])));
-        expressions.Add(Expression.Assign(left, target));
-        expressions.Add(Expression.Assign(right, rhs));
-        expressions.Add(Expression.Assign(target, operation));
-        return Expression.Block(new[] { receiver, left, right }.Concat(keys), expressions);
-    }
     private Expression CompileSwitch(SwitchStatement statement)
     {
         var value = Parse(statement.Value);

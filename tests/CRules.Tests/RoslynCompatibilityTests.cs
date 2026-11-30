@@ -107,7 +107,7 @@ public sealed class RoslynCompatibilityTests
             if (type.GetField(name)?.GetValue(null) is { } boundary) values.Add(boundary);
         return values.Distinct().ToArray();
     }
-    private static CSharpCompilation CompileNative(string source) => CSharpCompilation.Create("CRulesOracle_" + Guid.NewGuid().ToString("N"),
+    internal static CSharpCompilation CompileNative(string source) => CSharpCompilation.Create("CRulesOracle_" + Guid.NewGuid().ToString("N"),
         [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.CSharp9))],
         NativeReferences.Value,
         new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release));

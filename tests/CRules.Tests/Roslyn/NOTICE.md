@@ -10,9 +10,17 @@
 - `dictionary.json`：新增 43 个字典核心/边界变体，来源为同一固定版本的 ObjectAndCollectionInitializerTests（DictionaryInitializerTest001、DictionaryInitializerTestSideeffects001）与 ImplicitObjectCreationTests（TestObjectAndCollectionInitializer）。保留显式声明、Add/索引初始化器与嵌套目标类型 new；Console/枚举输出改为返回值，额外变体覆盖构造、比较器、重复键、null、索引读写、方法调用和 out 参数。
 - `dictionary-negative.json`：12 个对应错误语义变体，在两种执行模式下均要求 Roslyn 与 CRules 拒绝。生成说明保存在 `tools/RoslynImport/dictionary-cases.py`；生成前校验上述官方源码 SHA-256，不混入自动提取的 267 个原有片段。
 
-每个正向片段都由 Roslyn 5.0.0 使用 C# 9 语义编译为测试参照，再由 CRules 的 JIT 与 Interpreted 两种模式执行相同代码。参数签名相同，对多个输入和数值边界比较返回值或异常类型。C# 9 只是测试参照的版本，CRules 的语言范围仍是 Syntax 1.0。
+每个正向片段都由 Roslyn 使用 `LanguageVersion.CSharp9` 编译为测试参照，再由 CRules 的 JIT 与 Interpreted 两种模式执行相同代码。参数签名相同，对多个输入和数值边界比较返回值或异常类型。Roslyn 版本随测试目标框架选择（.NET 6 使用 4.8，.NET 8/10 使用 5.0）。C# 9 也是 CRules Syntax 1.0 的 C# 构式版本上限。
 
 字典递归比较键、顺序和元素值；求值顺序通过同一测试夹具的调用记录比较。null 键、重复 Add、缺失索引等预期异常比较具体异常类型。字典补充集没有新增 pass/skip 豁免，也没有将不支持的整个 Roslyn 编译器用例计为通过。
+
+`ImplicitConversionTests.cs` 使用同一固定提交的 [UserDefinedConversionTests.cs](https://github.com/dotnet/roslyn/blob/636a46f73c2006fad15339a5ba8c9ac5cd1c10c8/src/Compilers/CSharp/Test/Semantic/Semantics/UserDefinedConversionTests.cs)（源码 SHA-256 `abf95a8808dd413302399638fa89e626790c82b737f0ca618d42503cabd1e6d8`）。`ConvertByteLiteralToUserDefinedType` 和 `Bug11203` 保留原运算符定义及局部声明/赋值语句，Roslyn 运行原程序或核对 `CS0457`；CRules 测试在尾部加 `return` 以符合规则函数契约。其他转换测试使用独立夹具跑同一规则源码的差分，单独验证可空提升、成员策略及 JSON 字典写入。
+
+`CompoundAssignmentExpressionTests.cs` 使用同一固定提交的这些用例
+
+- [CodeGenOperators.cs](https://github.com/dotnet/roslyn/blob/636a46f73c2006fad15339a5ba8c9ac5cd1c10c8/src/Compilers/CSharp/Test/Emit/CodeGen/CodeGenOperators.cs#L432) 的 `TestCompoundAssignmentOperators` 保留 `short` 和字符串复合赋值，枚举补码用例改用公开夹具。`BuiltInShiftOperators` 的移位计数边界改为复合赋值。
+- [UserDefinedConversionTests.CompoundAssignment](https://github.com/dotnet/roslyn/blob/636a46f73c2006fad15339a5ba8c9ac5cd1c10c8/src/Compilers/CSharp/Test/Semantic/Semantics/UserDefinedConversionTests.cs#L1445) 保留二元运算符结果隐式转回左侧类型的场景，并断言写回值。
+- [CodeGenNullCoalescingAssignmentTests.cs](https://github.com/dotnet/roslyn/blob/636a46f73c2006fad15339a5ba8c9ac5cd1c10c8/src/Compilers/CSharp/Test/Emit/CodeGen/CodeGenNullCoalescingAssignmentTests.cs#L18) 的 `LocalLvalue`、`PropertyLvalue`、`InvalidLHS`、`ValidRHSConversions` 提取 CRules 支持的部分，用返回值和日志替代控制台输出与 IL 断言。索引器变体沿用 `IndexerLvalue` 的一次求值断言，使用可写泛型字典。原用例中的数组写入、字段、事件、委托和 `default` 字面量不在这批移植范围。
 
 移植保留规则核心：显式局部类型改为 `var` 加同类型转换；局部自增减语句等价改写为 `+=/-= 1`；可写形参复制到局部；删除 Console 输出、不可达尾句和 IL 断言。集合用例直接返回原创建表达式，替代 Console/LINQ 输出验证。手工变体的改动单独记录，不将它们冒充原测试全文。
 

@@ -100,7 +100,7 @@ internal sealed class DynamicExpressoAdapter
             string name = args[1][3..].Trim();
             bool declare = name.Length > 3 && name.StartsWith("var", StringComparison.Ordinal) && char.IsWhiteSpace(name[3]);
             if (declare) name = name[4..].Trim();
-            if (declare && HasConditionalOperator(text))
+            if (declare && (_coalescingRightDepth > 0 || HasConditionalOperator(text)))
                 throw new ParseException("短路或条件表达式中的 out var 暂不支持；请先初始化局部变量，再使用 out 变量。", at);
             var target = OutArgument?.Invoke(name, types[1], declare) ?? throw new ParseException("out 参数需要可写局部变量。", at);
             if (!names.Contains(target)) names.Add(target);
@@ -174,8 +174,9 @@ internal sealed class DynamicExpressoAdapter
         return message;
     }
 
-    internal Func<Expression, Func<Type, Expression>, Expression>? BindAssignment { get; init; }
+    internal Func<Expression, string, Func<Type?, Expression>, Expression>? BindAssignment { get; init; }
     private int _assignmentDepth;
+    private int _coalescingRightDepth;
 
     public Expression Parse(string text, Type? expected, IEnumerable<ParameterExpression> symbols)
     {
@@ -189,33 +190,42 @@ internal sealed class DynamicExpressoAdapter
             _assignmentDepth++;
             try
             {
+                string operation = text[equals.Start..equals.End];
+                if (operation == ">>>=") throw new ParseException(">>>= 超出 CRules 的 C# 9 语法范围。", equals.Start);
                 var left = Parse(text[..equals.Start].TrimEnd(), null, symbols);
                 int start = equals.End;
                 while (start < text.Length && char.IsWhiteSpace(text[start])) start++;
                 // A supported out var in an index argument adds a local before binding the RHS.
-                var assignment = BindAssignment!(left, type => ParseAt(text[start..], start, type, visibleSymbols));
-                return expected is null ? assignment : ExpressionCompatibility.ConvertImplicit(_interpreter, assignment, expected);
+                var assignment = BindAssignment!(left, operation, type =>
+                {
+                    string right = text[start..];
+                    if (operation != "??=") return ParseAt(right, start, type, visibleSymbols);
+                    _coalescingRightDepth++;
+                    try
+                    {
+                        var newTarget = TargetNewPosition(right) >= 0 ? Nullable.GetUnderlyingType(left.Type) ?? left.Type : null;
+                        return ParseAt(right, start, newTarget, visibleSymbols);
+                    }
+                    finally { _coalescingRightDepth--; }
+                });
+                return expected is null ? assignment : ImplicitConversions.Bind(assignment, expected);
             }
             finally { _assignmentDepth--; }
         }
         var outCall = ParseOutCalls(text, expected, symbols.ToArray());
         if (outCall is not null) return outCall;
         // 容器元素与成员值同样拥有目标类型，支持嵌套 new()。
-        int newAt = text.StartsWith("new", StringComparison.Ordinal) ? 3 : -1;
+        int newAt = TargetNewPosition(text);
         if (newAt >= 0 && expected is not null)
         {
-            while (newAt < text.Length && char.IsWhiteSpace(text[newAt])) newAt++;
-            if (newAt < text.Length && text[newAt] == '(')
+            if (expected.IsInterface || expected.IsAbstract || expected == typeof(object))
+                throw new ParseException("new() 需要明确、可构造的具体类型。", 0);
+            string injected = " " + ConstructionName(expected);
+            try { return Parse(text.Insert(newAt, injected), expected, symbols); }
+            catch (ParseException error)
             {
-                if (expected.IsInterface || expected.IsAbstract || expected == typeof(object))
-                    throw new ParseException("new() 需要明确、可构造的具体类型。", 0);
-                string injected = " " + ConstructionName(expected);
-                try { return Parse(text.Insert(newAt, injected), expected, symbols); }
-                catch (ParseException error)
-                {
-                    int position = error.Position < newAt ? error.Position : Math.Max(newAt, error.Position - injected.Length);
-                    throw new ParseException(DiagnosticMessage(error.Message), position);
-                }
+                int position = error.Position < newAt ? error.Position : Math.Max(newAt, error.Position - injected.Length);
+                throw new ParseException(DiagnosticMessage(error.Message), position);
             }
         }
         Expression? switchExpression;
@@ -235,13 +245,13 @@ internal sealed class DynamicExpressoAdapter
                 new Parameter(Expression.Parameter(target, "__crules_target"))).Expression);
         if (array is not null)
         {
-            return expected is null ? array : ExpressionCompatibility.ConvertImplicit(_interpreter, array, expected);
+            return expected is null ? array : ImplicitConversions.Bind(array, expected);
         }
         // 只适配初始化器结构；构造重载、成员值的表达式与隐式转换仍交由上游。
         var initializer = ValueCreation(text) ?? ParseInitializer(text, parameters);
         if (initializer is not null)
         {
-            return expected is null ? initializer : ExpressionCompatibility.ConvertImplicit(_interpreter, initializer, expected);
+            return expected is null ? initializer : ImplicitConversions.Bind(initializer, expected);
         }
         if (!mightAssign) return ExpressionCompatibility.Parse(_interpreter, text, expected, parameters);
 
@@ -269,6 +279,25 @@ internal sealed class DynamicExpressoAdapter
         {
             throw new ParseException(DiagnosticMessage(error.Message), AssignmentSyntax.OriginalPosition(error.Position, replacements));
         }
+    }
+
+    internal Expression BindBinary(Expression left, string operation, Expression right)
+    {
+        const string lhs = "__crules_binary_left";
+        const string rhs = "__crules_binary_right";
+        _interpreter.SetExpression(lhs, left).SetExpression(rhs, right);
+        try { return _interpreter.Parse($"{lhs} {operation} {rhs}").Expression; }
+        catch (Exception error) when (error is ParseException or InvalidOperationException)
+        { throw new ParseException($"运算符 {operation}= 不适用于 {left.Type.Name} 与 {right.Type.Name}。", 0); }
+        finally { _interpreter.UnsetExpression(lhs).UnsetExpression(rhs); }
+    }
+
+    private static int TargetNewPosition(string text)
+    {
+        if (!text.StartsWith("new", StringComparison.Ordinal)) return -1;
+        int at = 3;
+        while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+        return at < text.Length && text[at] == '(' ? at : -1;
     }
 
     private Expression ParseAt(string text, int start, Type? expected, IEnumerable<ParameterExpression> symbols)

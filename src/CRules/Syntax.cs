@@ -14,11 +14,9 @@ internal readonly record struct Slice(int Start, int Length);
 internal abstract record Statement(SourceSpan Span);
 internal sealed record Block(List<Statement> Statements, SourceSpan Location) : Statement(Location);
 internal sealed record Declaration(string Name, bool ReadOnly, Slice? TypeName, Slice Value, SourceSpan Location) : Statement(Location);
-internal sealed record IndexCompoundAssignment(Slice Target, char Operator, Slice Value, SourceSpan Location) : Statement(Location);
 internal sealed record ExpressionStatement(Slice Value, SourceSpan Location) : Statement(Location);
 internal sealed record Conditional(Slice Condition, Statement Then, Statement? Else, SourceSpan Location) : Statement(Location);
 internal sealed record Return(Slice Value, SourceSpan Location) : Statement(Location);
-internal sealed record CompoundAssignment(string Name, char Operator, Slice Value, SourceSpan Location) : Statement(Location);
 internal sealed record Break(SourceSpan Location) : Statement(Location);
 internal sealed record SwitchSection(List<Slice> Labels, bool IsDefault, Block Body);
 internal sealed record SwitchStatement(Slice Value, List<SwitchSection> Sections, SourceSpan Location) : Statement(Location);
@@ -116,24 +114,8 @@ internal sealed class StatementParser(string source, CompilerOptions options)
             }
             _pos = suffixStart;
         }
-        if (_pos + 1 < Text.Length && "+-*/%".Contains(Text[_pos]) && Text[_pos + 1] == '=')
-        {
-            char op = Text[_pos]; _pos += 2;
-            return new CompoundAssignment(keyword, op, ExpressionUntil(';'), new(start, _pos - start));
-        }
         _pos = start;
         var expression = ExpressionUntil(';');
-        string source = Text.Substring(expression.Start, expression.Length);
-        if (AssignmentSyntax.MightAssign(source)
-            && AssignmentSyntax.Parts(source, 0, source.Length).FirstOrDefault(part => part.Kind is '=' or '?' or '+' or '-' or '*' or '/' or '%')
-                is { Kind: '+' or '-' or '*' or '/' or '%' } compound)
-        {
-            string target = source[..compound.Start].TrimEnd();
-            if (!target.EndsWith(']')) Fail("CRL1001", "仅支持局部变量或字典索引复合赋值。", start);
-            int valueStart = compound.End;
-            while (valueStart < source.Length && char.IsWhiteSpace(source[valueStart])) valueStart++;
-            return new IndexCompoundAssignment(new(start, target.Length), compound.Kind, new(start + valueStart, source.Length - valueStart), new(start, _pos - start));
-        }
         return new ExpressionStatement(expression, new(start, _pos - start));
     }
 
@@ -144,7 +126,7 @@ internal sealed class StatementParser(string source, CompilerOptions options)
         {
             Skip();
             if (Peek(_pos) == '.') { _pos++; Identifier(); }
-            else if (Peek(_pos) == '<')
+            else if (Peek(_pos) == '<' && Peek(_pos + 1) is not ('<' or '='))
             {
                 _pos++;
                 while (true)
@@ -155,7 +137,7 @@ internal sealed class StatementParser(string source, CompilerOptions options)
                 }
                 Expect('>');
             }
-            else if (Peek(_pos) == '?') _pos++;
+            else if (Peek(_pos) == '?' && Peek(_pos + 1) is not ('?' or '.')) _pos++;
             else if (Peek(_pos) == '[')
             {
                 int next = _pos + 1;

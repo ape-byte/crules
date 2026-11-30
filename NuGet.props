@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <VersionPrefix>0.2.0</VersionPrefix>
+    <VersionPrefix>0.2.1</VersionPrefix>
     <PackageOutputPath>$(MSBuildThisFileDirectory)publish/packages</PackageOutputPath>
     <Authors>ape-byte</Authors>
     <Company>ape-byte</Company>
@@ -13,7 +13,7 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>csharp;rules;expressions;dynamicexpresso</PackageTags>
-    <PackageReleaseNotes>Support value-producing simple assignments to writable locals, dictionary indexes and public set properties of rule-created objects.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add arithmetic, bitwise and shift compound assignment expressions and null-coalescing assignment. Apply standard and user-defined implicit conversions at assignment sites, including generic dictionary indexes such as JsonObject. Document C# 9.0 as the rule language ceiling.</PackageReleaseNotes>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

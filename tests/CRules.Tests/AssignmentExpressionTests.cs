@@ -77,7 +77,7 @@ public sealed class AssignmentExpressionTests
         ("return (ctx.ReadOnly[\"a\"] = 2);", "CRL2003"),
         ("byte n = 0; return (n = 256);", "CRL3001"),
         ("byte n = 0; var x = 2; return (n = (x = 3));", "CRL3001"),
-        ("var x = 0; return (x += 2);", "CRL3001"),
+        ("var x = 0; return (x >>>= 2);", "CRL3001"),
         ("int? x = null; return (x ??= 2).Value;", "CRL3001"),
     }.SelectMany(item => Enum.GetValues<RuleExecutionMode>().Select(mode => new object[] { mode, item.Item1, item.Item2 }));
 

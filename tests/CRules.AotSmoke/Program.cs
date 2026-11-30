@@ -13,6 +13,7 @@ public sealed record AotInput(decimal Amount, bool Vip)
 internal static class Smoke
 {
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(Dictionary<string, decimal>))]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(Dictionary<string, decimal?>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(Dictionary<string, AotDecision>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(List<decimal>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(AotDecision))]
@@ -22,6 +23,7 @@ internal static class Smoke
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(AotInput))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(decimal))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.All, typeof(Math))]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(AotConverted))]
     public static int Run()
     {
         Console.WriteLine($"DynamicCodeSupported={RuntimeFeature.IsDynamicCodeSupported}");
@@ -55,6 +57,31 @@ internal static class Smoke
             if (r.Execute(new())?.Amount != 2m) throw new Exception("assignment result/order");
             var invalid = compiler.Compile<Func<AotDecision>>("var d = new AotDecision(); d.InitOnly = 3m; return d;", []);
             if (invalid.Success || invalid.Diagnostics[0].Code != "CRL2003") throw new Exception("init setter accepted");
+        });
+        Check("user_defined_implicit_conversion", () =>
+        {
+            var r = compiler.Compile<int?, AotConverted?>("return ctx;").RequireExecutable();
+            if (r.Execute(7)?.Value != 7 || r.Execute(null) is not null)
+                throw new Exception("lifted implicit conversion failed");
+        });
+        Check("compound_assignment_expressions", () =>
+        {
+            var compoundCompiler = new RuleCompiler(new()
+            {
+                DecimalOnly = true,
+                ExecutionMode = RuleExecutionMode.Interpreted,
+                ReferencedTypes = [typeof(AotDecision)]
+            });
+            var rule = compoundCompiler.Compile<Dictionary<string, decimal?>, decimal>("""
+                var c = new AotDecision { Amount = 1m };
+                var initial = ctx["amount"] ??= 2m;
+                var skipped = ctx["amount"] ??= 100m;
+                return (c.Amount += initial + skipped) + (ctx["amount"] *= 2m).Value;
+                """).RequireExecutable();
+            Dictionary<string, decimal?> input = new() { ["amount"] = null };
+            if (rule.Execute(input) != 9m || input["amount"] != 4m) throw new Exception("compound result/order");
+            var shift = compiler.Compile<int, int>("var n = ctx; n <<= 1; return n ^= 3;").RequireExecutable();
+            if (shift.Execute(5) != 9) throw new Exception("shift/bitwise result");
         });
         Check("const_binding", () => Expect(compiler, "const x=ctx.Amount;return x;", 100m));
         Check("early_return", () => Expect(compiler, "if(ctx.Vip){return 7m;}return 9m;", 7m));
@@ -188,6 +215,11 @@ internal static class Smoke
         if (checksum != 7200000m) throw new Exception("checksum mismatch");
         Console.WriteLine($"PROFILE {name}: ns/op={watch.Elapsed.TotalNanoseconds / count:F2}; B/op={bytes / (double)count:F3}; operations={count}");
     }
+}
+
+public sealed record AotConverted(int Value)
+{
+    public static implicit operator AotConverted(int value) => new(value);
 }
 
 public sealed class AotDecision
